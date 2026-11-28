@@ -383,7 +383,8 @@
   margin-bottom: 20px;
 }
 
-.lit-opcao {
+.lit-opcao,
+.lit-hora {
   padding: 6px 14px;
   background: transparent;
   color: var(--lit-destaque-escuro);
@@ -394,11 +395,54 @@
   cursor: pointer;
 }
 
-.lit-opcao[aria-pressed="true"] {
+.lit-opcao:hover,
+.lit-hora:hover { border-color: var(--lit-destaque); }
+
+.lit-opcao[aria-pressed="true"],
+.lit-hora[aria-pressed="true"] {
   background: var(--lit-destaque);
   border-color: var(--lit-destaque);
   color: #fff;
 }
+
+/* ---------- Liturgia das Horas ---------- */
+/* poesia e salmos: alinhado à esquerda, sem justificar */
+.lit-conteudo .lit-horas-texto p {
+  margin: 0 0 16px;
+  text-align: left;
+  hyphens: manual;
+}
+
+.lit-conteudo .lit-horas-texto p.lit-centro { text-align: center; }
+
+.lit-conteudo .lit-horas-texto p.lit-hora-titulo {
+  margin-top: 30px;
+  color: var(--lit-destaque);
+}
+
+.lit-conteudo .lit-horas-texto p.lit-hora-titulo:first-child { margin-top: 0; }
+
+/* número do versículo */
+.lit-horas-texto sup {
+  font-size: 0.65em;
+  font-weight: 700;
+  line-height: 0;
+  color: var(--lit-marsala);
+}
+
+.lit-separador {
+  margin: 26px 0;
+  border: 0;
+  border-top: 1px solid var(--lit-borda);
+}
+
+.lit-horas-fonte {
+  margin: 28px 0 0;
+  font-size: 0.8em;
+  color: #777;
+}
+
+.lit-horas-fonte a { color: var(--lit-destaque); }
 
 .lit-rotulo {
   margin: 0 0 14px;
