@@ -18,6 +18,27 @@
   };
   var FONTE_MIN = 0.85, FONTE_MAX = 1.6, FONTE_PASSO = 0.1;
 
+  /* ----- Liturgia das Horas (https://liturgiadashoras.online) ----- */
+  var API_HORAS = 'https://liturgiadashoras.online/wp-json/wp/v2/posts';
+
+  // O site publica o Ofício das Leituras e as Laudes do dia seguinte às 22h e 23h
+  // da véspera. Por isso a janela de um dia vai das 22h da véspera até as 21h59
+  // do próprio dia. Para usar o dia "cheio" (00:00 às 23:59), troque por:
+  // { deslocarInicio: 0, inicio: 'T00:00:00', fim: 'T23:59:59' }
+  var HORAS_JANELA = { deslocarInicio: -1, inicio: 'T21:59:59', fim: 'T21:59:59' };
+
+  // Ordem das horas na tela (o teste é feito no título do post, sem acentos)
+  var HORAS = [
+    { rotulo: 'Ofício das Leituras', teste: /oficio/ },
+    { rotulo: 'Laudes',              teste: /laudes/ },
+    { rotulo: 'Hora Terça',          teste: /hora\s+terca/ },
+    { rotulo: 'Hora Sexta',          teste: /hora\s+sexta/ },
+    { rotulo: 'Hora Nona',           teste: /hora\s+nona/ },
+    { rotulo: 'Hora Média',          teste: /hora\s+(media|intermedia)/ },
+    { rotulo: 'Vésperas',            teste: /vesperas/ },
+    { rotulo: 'Completas',           teste: /completas/ }
+  ];
+
   var $ = function (id) { return document.getElementById(id); };
   var el = {
     pagina: document.querySelector('.lit-pagina'),
@@ -42,7 +63,7 @@
     fonteMenos: $('lit-fonte-menos')
   };
 
-  var estado = { iso: null, dados: null, celebracao: 0, aba: 0, opcao: 0, pedido: 0 };
+  var estado = { iso: null, dados: null, celebracao: 0, aba: 0, opcao: 0, hora: 0, pedido: 0 };
   var cache = {};
   var cal = { ano: 0, mes: 0 }; // mês exibido no calendário
 
@@ -155,6 +176,7 @@
     estado.celebracao = 0;
     estado.aba = 0;
     estado.opcao = 0;
+    estado.hora = 0;
     mostrarData(iso);
 
     try {
@@ -271,6 +293,7 @@
       return { rotulo: l.rotulo || 'Leitura', tipo: 'leitura', leitura: l };
     });
     if (temOracoes(c)) itens.push({ rotulo: 'Orações', tipo: 'oracoes' });
+    itens.push({ rotulo: 'Liturgia das Horas', tipo: 'horas' });
     return itens;
   }
 
@@ -294,6 +317,10 @@
     var item = itens[estado.aba];
     if (!item) {
       el.conteudo.innerHTML = '<p class="lit-aviso">Sem conteúdo para esta celebração.</p>';
+      return;
+    }
+    if (item.tipo === 'horas') {
+      mostrarHoras();
       return;
     }
     el.conteudo.innerHTML = item.tipo === 'oracoes'
@@ -338,6 +365,172 @@
     return blocos.filter(function (b) { return b[1]; }).map(function (b) {
       return '<h3 class="lit-subtitulo">' + escapar(b[0]) + '</h3>' + paragrafos(b[1]);
     }).join('');
+  }
+
+  /* ---------- Liturgia das Horas ---------- */
+  var cacheHoras = {};
+  var pedidoHoras = 0;
+
+  // A URL muda conforme a data escolhida no calendário
+  function urlHoras(iso) {
+    var de = somarDias(iso, HORAS_JANELA.deslocarInicio) + HORAS_JANELA.inicio;
+    var ate = iso + HORAS_JANELA.fim;
+    return API_HORAS + '?after=' + de + '&before=' + ate +
+      '&per_page=20&orderby=date&order=asc&_fields=id,date,link,title,content';
+  }
+
+  // Converte entidades HTML (ex.: &#8211;) em texto simples, sem executar nada
+  function textoDeHtml(html) {
+    var t = document.createElement('textarea');
+    t.innerHTML = String(html || '');
+    return t.value;
+  }
+
+  function classificarHora(titulo) {
+    var n = titulo.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (var i = 0; i < HORAS.length; i++) {
+      if (HORAS[i].teste.test(n)) return i;
+    }
+    return -1;
+  }
+
+  var TAGS_PERMITIDAS = { strong: 1, b: 1, em: 1, i: 1, sup: 1, sub: 1 };
+  var TAGS_IGNORADAS = { script: 1, style: 1, iframe: 1, audio: 1, video: 1, img: 1, svg: 1, ins: 1, figure: 1, noscript: 1 };
+
+  // Copia só o que interessa (texto, negrito, itálico, números de versículo e quebras de linha)
+  function limparNos(nos) {
+    var saida = '';
+    Array.prototype.forEach.call(nos, function (n) {
+      if (n.nodeType === 3) {
+        saida += escapar(n.nodeValue);
+      } else if (n.nodeType === 1) {
+        var t = n.nodeName.toLowerCase();
+        if (TAGS_IGNORADAS[t]) return;
+        if (t === 'br') { saida += '<br>'; return; }
+        var filhos = limparNos(n.childNodes);
+        saida += TAGS_PERMITIDAS[t] ? '<' + t + '>' + filhos + '</' + t + '>' : filhos;
+      }
+    });
+    return saida;
+  }
+
+  // O post do site vem com anúncios, banners, QR code e vídeo: aqui ficam só os textos
+  function limparConteudo(html) {
+    var doc = new DOMParser().parseFromString(html || '', 'text/html');
+    var EXCLUIR = '.litur-anuncio-top, [id^="litur-"], .wp-block-group, figure, .ctc-shortcode, ins';
+    var SEPARADOR = '<hr class="lit-separador">';
+    var itens = [];
+
+    Array.prototype.forEach.call(doc.body.querySelectorAll('p, hr'), function (no) {
+      if (no.closest(EXCLUIR)) return;
+
+      if (no.nodeName === 'HR') {
+        if (itens.length && itens[itens.length - 1] !== SEPARADOR) itens.push(SEPARADOR);
+        return;
+      }
+
+      var texto = no.textContent.replace(/[\s\u00a0]+/g, ' ').trim();
+      if (!texto) return;
+
+      // Parágrafo todo em negrito e curto = título de seção (Hino, Salmodia, Salmo 91...)
+      var emNegrito = Array.prototype.map.call(no.querySelectorAll('strong'), function (s) {
+        return s.textContent;
+      }).join('').replace(/[\s\u00a0]+/g, ' ').trim();
+
+      var classes = [];
+      if (emNegrito && emNegrito === texto && texto.length < 90) classes.push('lit-hora-titulo');
+      if (/has-text-align-center/.test(no.className)) classes.push('lit-centro');
+
+      itens.push('<p' + (classes.length ? ' class="' + classes.join(' ') + '"' : '') + '>' +
+        limparNos(no.childNodes) + '</p>');
+    });
+
+    while (itens.length && itens[itens.length - 1] === SEPARADOR) itens.pop();
+    return itens.join('');
+  }
+
+  function prepararHoras(posts) {
+    var lista = (Array.isArray(posts) ? posts : []).map(function (p) {
+      var titulo = textoDeHtml(p.title && p.title.rendered).trim();
+      var i = classificarHora(titulo);
+      return {
+        titulo: titulo,
+        rotulo: i >= 0 ? HORAS[i].rotulo : titulo.split(/\s[–-]\s/)[0],
+        ordem: i >= 0 ? i : HORAS.length,
+        data: p.date || '',
+        link: /^https:\/\/liturgiadashoras\.online\/[^\s"'<>]*$/.test(p.link || '') ? p.link : '',
+        html: limparConteudo(p.content && p.content.rendered)
+      };
+    }).filter(function (h) { return h.html; });
+
+    lista.sort(function (a, b) {
+      return (a.ordem - b.ordem) || (a.data < b.data ? -1 : a.data > b.data ? 1 : 0);
+    });
+
+    // Se duas horas tiverem o mesmo nome curto, usa o título completo para diferenciar
+    lista.forEach(function (h) {
+      var repetido = lista.some(function (o) { return o !== h && o.rotulo === h.rotulo; });
+      if (repetido) h.rotulo = h.titulo;
+    });
+
+    return lista;
+  }
+
+  function htmlHoras(lista) {
+    if (!lista.length) {
+      return '<p class="lit-aviso">Liturgia das Horas indisponível para esta data.</p>';
+    }
+    if (estado.hora >= lista.length) estado.hora = 0;
+    var h = lista[estado.hora];
+
+    var html = '<div class="lit-opcoes" role="group" aria-label="Horas do dia">' +
+      lista.map(function (x, i) {
+        return '<button type="button" class="lit-hora" data-hora="' + i +
+          '" aria-pressed="' + (i === estado.hora) + '">' + escapar(x.rotulo) + '</button>';
+      }).join('') + '</div>';
+
+    html += '<h3 class="lit-rotulo">' + escapar(h.titulo) + '</h3>';
+    html += '<div class="lit-horas-texto">' + h.html + '</div>';
+    if (h.link) {
+      html += '<p class="lit-horas-fonte">Fonte: <a href="' + h.link +
+        '" target="_blank" rel="noopener">liturgiadashoras.online</a></p>';
+    }
+    return html;
+  }
+
+  function abaHorasAtiva() {
+    var item = itensDasAbas()[estado.aba];
+    return !!item && item.tipo === 'horas';
+  }
+
+  function mostrarHoras() {
+    var iso = estado.iso;
+
+    if (cacheHoras[iso]) {
+      el.conteudo.innerHTML = htmlHoras(cacheHoras[iso]);
+      return;
+    }
+
+    el.conteudo.innerHTML = '<p class="lit-aviso">Carregando Liturgia das Horas...</p>';
+    var pedido = ++pedidoHoras;
+
+    fetch(urlHoras(iso))
+      .then(function (resp) {
+        if (!resp.ok) throw new Error('Falha ao carregar a Liturgia das Horas.');
+        return resp.json();
+      })
+      .then(function (posts) {
+        cacheHoras[iso] = prepararHoras(posts);
+        // só atualiza a tela se o visitante continua nesta data e nesta aba
+        if (pedido !== pedidoHoras || iso !== estado.iso || !abaHorasAtiva()) return;
+        renderizarConteudo();
+      })
+      .catch(function () {
+        if (pedido !== pedidoHoras || iso !== estado.iso || !abaHorasAtiva()) return;
+        el.conteudo.innerHTML =
+          '<div class="lit-erro"><strong>Algo deu errado</strong>' +
+          'Não foi possível carregar a Liturgia das Horas. Verifique sua conexão e tente novamente.</div>';
+      });
   }
 
   /* ---------- Eventos ---------- */
@@ -409,6 +602,13 @@
   });
 
   el.conteudo.addEventListener('click', function (e) {
+    var h = e.target.closest('.lit-hora');
+    if (h) {
+      estado.hora = +h.dataset.hora;
+      renderizarConteudo();
+      return;
+    }
+
     var b = e.target.closest('.lit-opcao');
     if (!b) return;
     estado.opcao = +b.dataset.opcao;
